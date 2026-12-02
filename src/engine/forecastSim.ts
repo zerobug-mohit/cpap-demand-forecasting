@@ -1,21 +1,24 @@
 // Scenario simulation for the Forecasting tab. Runs the forecast engine (methodForecast.ts)
-// across many combinations of seven levers — six that set how many devices are IN PLACE, plus
-// utilisation, which sets how many of them are actually IN USE — to show the spread of possible
+// across many combinations of six levers — five that set how many FACILITY devices are IN PLACE,
+// plus utilisation, which sets how many of them are actually IN USE — to show the spread of possible
 // paths, and derives the three starter scenarios from one "ambition" dial that moves every lever
-// together from today's status quo (0) towards its stretch value (1):
+// together, by the same share of the way, from today's status quo (0) towards its stretch value (1):
 //   Baseline    — ambition 0: SNCUs keep growing at the historical rate, no new policy,
 //                 utilisation stays where it is today
 //   Moderate    — just enough ambition to close half the gap between Baseline and the ceiling
 //   Accelerated — just enough ambition for devices IN USE to reach the ceiling (the public
 //                 facility-based epidemiological need) by the end of the horizon
+// CPAP in ALS ambulances is NOT a lever: it helps stabilise newborns in transit but does not count
+// toward the facility need, so it is shown separately. Each starter carries it at the same share of
+// the way as its levers (alsAtAmbition); "your combination" sets it with its own slider.
 // Device lifespan and unit price only set procurement and cost, so they are not simulated;
 // each starter keeps its scenario's values for them. No React.
 
 import { computeForecast, demandAt, scenarioParams, utilisationAt } from './methodForecast'
 import type { ForecastBase, ForecastParams, ForecastYear } from './methodForecast'
-import { MNCU_LEVER, CPAP_PER_MNCU_LEVER, ALS_LEVER } from '../data/forecastInputs'
+import { MNCU_LEVER, CPAP_PER_MNCU_LEVER, ALS_SHARE } from '../data/forecastInputs'
 
-export type LeverKey = 'sncuGrowthPct' | 'nbsuCpapSharePct' | 'cpapPerNbsu' | 'mncuSharePct' | 'cpapPerMncu' | 'alsCpapSharePct' | 'utilisationPct'
+export type LeverKey = 'sncuGrowthPct' | 'nbsuCpapSharePct' | 'cpapPerNbsu' | 'mncuSharePct' | 'cpapPerMncu' | 'utilisationPct'
 export type LeverValues = Record<LeverKey, number>
 
 export interface Lever {
@@ -24,28 +27,27 @@ export interface Lever {
   lo: number // status quo — today's path with no policy change
   hi: number // stretch — the most ambitious value the three scenarios are built from
   max: number // hard limit the ambition dial can never push past (e.g. 100% of NBSUs)
-  step: number // rounding step for a starter scenario's value (matches the UI control)
+  step: number // a scenario's value is rounded to this step, so it reads sensibly (whole machines, whole percents, 0.1% growth)
   grid: number[] // values tried in the simulation — reaches past the stretch, to show what that would take
 }
 
 export const LEVERS: Lever[] = [
   { key: 'sncuGrowthPct', label: 'SNCU / NICU growth per year (%)', lo: 6.6, hi: 12, max: 30, step: 0.1, grid: [4, 5, 6, 6.6, 7, 8, 9, 10, 11, 12, 13, 14] },
-  { key: 'nbsuCpapSharePct', label: 'NBSUs with CPAP by the end (%)', lo: 0, hi: 100, max: 100, step: 5, grid: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100] },
-  { key: 'cpapPerNbsu', label: 'CPAP per equipped NBSU', lo: 1, hi: 2, max: 4, step: 0.5, grid: [1, 1.5, 2, 2.5, 3] },
+  { key: 'nbsuCpapSharePct', label: 'NBSUs with CPAP by the end (%)', lo: 0, hi: 100, max: 100, step: 1, grid: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100] },
+  { key: 'cpapPerNbsu', label: 'CPAP per equipped NBSU', lo: 1, hi: 2, max: 4, step: 1, grid: [1, 1.5, 2, 2.5, 3] },
   // One MNCU per eligible facility (tiers and count: src/data/forecastInputs.ts); share reached by the end.
-  { key: 'mncuSharePct', label: 'Eligible facilities with an MNCU by the end (%)', lo: MNCU_LEVER.lo, hi: MNCU_LEVER.hi, max: 100, step: 5, grid: MNCU_LEVER.grid },
+  { key: 'mncuSharePct', label: 'Eligible facilities with an MNCU by the end (%)', lo: MNCU_LEVER.lo, hi: MNCU_LEVER.hi, max: 100, step: 1, grid: MNCU_LEVER.grid },
   { key: 'cpapPerMncu', label: 'CPAP per MNCU', lo: CPAP_PER_MNCU_LEVER.lo, hi: CPAP_PER_MNCU_LEVER.hi, max: 8, step: 1, grid: CPAP_PER_MNCU_LEVER.grid },
-  // One CPAP per equipped ALS ambulance (fleet size: src/data/forecastInputs.ts); share reached by the end.
-  { key: 'alsCpapSharePct', label: 'CPAP in transport: ALS ambulances with a CPAP by the end (%)', lo: ALS_LEVER.lo, hi: ALS_LEVER.hi, max: 100, step: 5, grid: ALS_LEVER.grid },
   // Share of devices working and in use by the end (staff training and motivation; procurement of devices,
   // consumables and spares; repairs and maintenance; commodity prices; upcoming innovations).
   // ~60% today is the baseline assumption (Dewez 2020: only ~37% of DHs actually used CPAP).
-  { key: 'utilisationPct', label: 'Devices in use by the end (%)', lo: 60, hi: 90, max: 100, step: 5, grid: [40, 50, 60, 70, 80, 85, 90, 95] },
+  { key: 'utilisationPct', label: 'Devices in use by the end (%)', lo: 60, hi: 90, max: 100, step: 1, grid: [40, 50, 60, 70, 80, 85, 90, 95] },
 ]
 const UTIL = LEVERS.find((l) => l.key === 'utilisationPct')!
 
-/** Lever values → full forecast params, on top of a scenario's lifespan and price. */
-export function leverParams(v: LeverValues, horizon: number, rest: ForecastParams): ForecastParams {
+/** Lever values → full forecast params, on top of a scenario's lifespan and price. `alsPct` is the share of
+ *  ALS ambulances with a CPAP by the end — shown separately, it never changes the facility devices. */
+export function leverParams(v: LeverValues, horizon: number, rest: ForecastParams, alsPct = 0): ForecastParams {
   return {
     ...rest,
     horizon,
@@ -54,21 +56,24 @@ export function leverParams(v: LeverValues, horizon: number, rest: ForecastParam
     cpapPerNbsu: v.cpapPerNbsu,
     mncuSharePct: v.mncuSharePct,
     cpapPerMncu: v.cpapPerMncu,
-    alsCpapSharePct: v.alsCpapSharePct,
+    alsCpapSharePct: alsPct,
     utilisationPct: v.utilisationPct,
     utilisationNowPct: UTIL.lo,
   }
 }
 
-/** Project one combination of lever values (devices in place, in use, procurement and cost). */
-export function projectLevers(base: ForecastBase, levers: LeverValues, horizon: number): ForecastYear[] {
-  return computeForecast(base, leverParams(levers, horizon, scenarioParams('s1')))
+/** Project one combination of lever values (devices in place, in use, procurement and cost), plus ambulance CPAP. */
+export function projectLevers(base: ForecastBase, levers: LeverValues, horizon: number, alsPct = 0): ForecastYear[] {
+  return computeForecast(base, leverParams(levers, horizon, scenarioParams('s1'), alsPct))
 }
 
 /** Every lever the same fraction `a` of the way from status quo to stretch (a > 1 extrapolates). */
 export function atAmbition(a: number): LeverValues {
   return Object.fromEntries(LEVERS.map((l) => [l.key, Math.min(l.max, l.lo + a * (l.hi - l.lo))])) as LeverValues
 }
+
+/** ALS ambulances with a CPAP by the end (%) at the same fraction `a` of the way (capped at every ambulance). */
+export const alsAtAmbition = (a: number) => Math.min(100, ALS_SHARE.lo + a * (ALS_SHARE.hi - ALS_SHARE.lo))
 
 const endInUse = (base: ForecastBase, p: ForecastParams) => demandAt(base, p, p.horizon).total * utilisationAt(p, p.horizon)
 
@@ -230,7 +235,9 @@ export interface Starter {
   tag: string
   target: number // end-of-horizon devices in use the starter was solved to reach
   ambition: number // 0 = status quo, 1 = every lever at its stretch value
-  levers: LeverValues // rounded to the UI steps
+  exact: LeverValues // every lever exactly at the ambition (equal change), before rounding
+  levers: LeverValues // rounded to each lever's step, with SNCU growth then fine-tuned to meet the target
+  alsPct: number // ALS ambulances with a CPAP by the end (whole %), at the same ambition — shown separately
   params: ForecastParams
   years: ForecastYear[]
 }
@@ -272,16 +279,17 @@ export function deriveStarters(base: ForecastBase, horizon: number, ceiling: num
       a = solveUp((x) => end(atAmbition(x)), target, 0, aHi)
     }
 
-    // Round every lever to its UI step, then re-solve growth (the finest lever) so the
-    // rounded scenario still lands on — or just above — its target.
-    const levers = Object.fromEntries(LEVERS.map((l) => [l.key, +(Math.round(atAmbition(a)[l.key] / l.step) * l.step).toFixed(2)])) as LeverValues
+    // Round every lever to its step so the values read sensibly (whole machines per unit, whole percents),
+    // then re-solve SNCU growth (the finest lever) so the rounded scenario still lands on — or just above — its target.
+    const exact = atAmbition(a)
+    const levers = Object.fromEntries(LEVERS.map((l) => [l.key, +(Math.round(exact[l.key] / l.step) * l.step).toFixed(2)])) as LeverValues
     if (target !== null) {
       const g = solveUp((x) => end({ ...levers, sncuGrowthPct: x }), target, 0, 60)
       levers.sncuGrowthPct = Math.ceil(g * 10 - 1e-9) / 10
     }
-
-    const params = leverParams(levers, horizon, rest)
-    return { key, tag, target: target ?? 0, ambition: a, levers, params, years: computeForecast(base, params) }
+    const alsPct = Math.round(alsAtAmbition(a))
+    const params = leverParams(levers, horizon, rest, alsPct)
+    return { key, tag, target: target ?? 0, ambition: a, exact, levers, alsPct, params, years: computeForecast(base, params) }
   }
 
   const baseline = make('s1', 'Baseline', null)

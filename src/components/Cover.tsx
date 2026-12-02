@@ -11,7 +11,7 @@ import { computeM3 } from '../engine/method3'
 import type { M3Norms } from '../engine/method3'
 import { computePrivate } from '../engine/methodPrivate'
 import type { PrivateNorms } from '../engine/methodPrivate'
-import { deriveStarters } from '../engine/forecastSim'
+import { deriveStarters, LEVERS } from '../engine/forecastSim'
 import type { Place, TrackKey } from '../data/guide'
 import { fmt } from '../utils/format'
 import { ArrowRightIcon, BulbIcon, TourIcon } from './Icon'
@@ -21,6 +21,7 @@ import { ArrowRightIcon, BulbIcon, TourIcon } from './Icon'
 // the tool, in plain English.
 
 const YEARS = 10 // the forecast's preset number of years
+const COMBOS = LEVERS.reduce((a, l) => a * l.grid.length, 1) // combinations of the factors the forecast tries
 
 interface Props {
   m1: Norms
@@ -256,12 +257,13 @@ export default function Cover({ m1, m2, m3, mp, mprv, onOpen, onTour }: Props) {
           <h2 id="cover-forecast">Forecasting future demand</h2>
           <p>
             The forecast looks 5 to 12 years ahead, and 10 years by default. It starts from today’s SNCUs and NBSUs and
-            moves seven factors: how fast SNCUs grow, CPAP at newborn stabilisation units (NBSUs), CPAP at mother-newborn
-            care units (MNCUs), CPAP in ambulances, and the share of machines that are actually in use.
+            moves six factors: how fast SNCUs grow, CPAP at newborn stabilisation units (NBSUs), CPAP at mother-newborn
+            care units (MNCUs), and the share of machines that are actually in use. CPAP in ambulances is shown separately.
+            It helps keep sick newborns stable on the way to hospital, but it does not add to the CPAP that facilities need.
           </p>
           <p>
             Each year it counts the machines in place and the machines in use, and compares the machines in use with the
-            public need from the facility-based approach ({fmt(r.fac)} machines). It tries 253,440 combinations of the factors
+            public need from the facility-based approach ({fmt(r.fac)} machines). It tries {fmt(COMBOS)} combinations of the factors
             to show the full range of results. It then picks three scenarios.
           </p>
         </div>

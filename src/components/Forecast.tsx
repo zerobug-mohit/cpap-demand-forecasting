@@ -8,10 +8,10 @@ import { computeM3 } from '../engine/method3'
 import { STATES } from '../data/states'
 import { SCENARIOS } from '../engine/methodForecast'
 import type { ForecastBase } from '../engine/methodForecast'
-import { LEVERS, simulate, deriveStarters, leverEffects, projectLevers, inUseAt, atAmbition, shareTries } from '../engine/forecastSim'
+import { LEVERS, simulate, deriveStarters, leverEffects, projectLevers, inUseAt, atAmbition, alsAtAmbition, shareTries } from '../engine/forecastSim'
 import type { LeverKey, LeverValues } from '../engine/forecastSim'
 import { fmt } from '../utils/format'
-import { MNCU_TIERS, ALS_AMBULANCES, BLS_AMBULANCES, ALS_SOURCE, MNCU_SOURCE } from '../data/forecastInputs'
+import { MNCU_TIERS, ALS_AMBULANCES, BLS_AMBULANCES, ALS_SOURCE, MNCU_SOURCE, ALS_SHARE } from '../data/forecastInputs'
 import { ResetIcon } from './Icon'
 import { ExplainTitle, ExplainHere } from './Explain'
 import { IoPage, useSteps, StepProgress, StepCard, StepNav, WhatToDo, FieldLegend, OutSection, Insight, Drill, DrillBlock, Picker, pill } from './io/Io'
@@ -19,7 +19,8 @@ import type { Part } from './io/Io'
 
 // The Forecasting tab: every combination of the demand factors is simulated; three scenarios
 // (Baseline / Moderate / Accelerated) are picked from them, and any line can be selected to see
-// what its devices in place are made of, year by year.
+// what its devices in place are made of, year by year. Only facility devices (SNCUs, NBSUs, MNCUs)
+// count toward the public need; CPAP in ambulances is shown separately.
 
 const AxisTick = { fontSize: 11, fill: 'var(--chart-axis)', fontFamily: 'var(--font-data)' }
 const MINE = 'var(--s-mine)' // "your combination" — checked for colour-blind separation against the three scenario colours
@@ -31,7 +32,6 @@ const COMP = [
   { key: 'sncuCore', label: 'SNCU network', color: 'var(--s-sncu)' },
   { key: 'nbsu', label: 'CPAP at NBSUs', color: 'var(--s-nbsu)' },
   { key: 'mncu', label: 'MNCUs', color: 'var(--s-mncu)' },
-  { key: 'transport', label: 'CPAP in transport', color: 'var(--s-transport)' },
 ] as const
 
 const LABEL: Record<LeverKey, string> = {
@@ -40,11 +40,14 @@ const LABEL: Record<LeverKey, string> = {
   cpapPerNbsu: 'CPAP per NBSU',
   mncuSharePct: 'Hospitals with an MNCU',
   cpapPerMncu: 'CPAP per MNCU',
-  alsCpapSharePct: 'CPAP in transport',
   utilisationPct: 'Utilisation',
 }
-const UNIT: Record<LeverKey, string> = { sncuGrowthPct: '%', nbsuCpapSharePct: '%', cpapPerNbsu: '', mncuSharePct: '%', cpapPerMncu: '', alsCpapSharePct: '%', utilisationPct: '%' }
+const UNIT: Record<LeverKey, string> = { sncuGrowthPct: '%', nbsuCpapSharePct: '%', cpapPerNbsu: '', mncuSharePct: '%', cpapPerMncu: '', utilisationPct: '%' }
 const show = (k: LeverKey, v: number) => `${v}${UNIT[k]}`
+// A factor's exact value (before a scenario rounds it), shown with 2 decimals for CPAP per unit and 1 for percentages.
+const shown = (k: LeverKey, v: number) => show(k, +v.toFixed(k.startsWith('cpapPer') ? 2 : 1))
+const NUM_WORD = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
+const N_FACTORS = NUM_WORD[LEVERS.length] // the factors in the combinations (CPAP in ambulances is not one)
 const listAnd = (items: string[]) => items.slice(0, -1).join(', ') + (items.length > 1 ? ' and ' : '') + items[items.length - 1]
 const kTick = (v: number) => (v === 0 ? '0' : `${v / 1000}k`)
 
@@ -88,11 +91,13 @@ function RangeNote({ keys, after = {} }: { keys: LeverKey[]; after?: Partial<Rec
   )
 }
 
-const START: LeverValues = { sncuGrowthPct: 8, nbsuCpapSharePct: 50, cpapPerNbsu: 1.5, mncuSharePct: 20, cpapPerMncu: 4, alsCpapSharePct: 20, utilisationPct: 60 }
+const START: LeverValues = { sncuGrowthPct: 8, nbsuCpapSharePct: 50, cpapPerNbsu: 2, mncuSharePct: 20, cpapPerMncu: 4, utilisationPct: 60 }
+const START_ALS = 20 // your combination: ALS ambulances with a CPAP by the end (%), shown separately
 const UTIL_NOW = LEVERS.find((l) => l.key === 'utilisationPct')!.lo // share of devices in use today
 const pctOf = (v: number) => `${+v.toFixed(1)}%`
 const TOP = Object.fromEntries(LEVERS.map((l) => [l.key, l.hi])) as LeverValues // the scenarios' top value for each factor
 const SNCU_PAST = LEVERS.find((l) => l.key === 'sncuGrowthPct')!.lo // SNCU growth a year, 2014–2024
+const AMB_WHY = 'CPAP in ambulances helps keep sick newborns stable while they are moved to a bigger hospital. It does not add to the CPAP that facilities need, so it is not counted toward the public need.'
 const UTIL_DEF = 'Utilisation is the share of devices that are actually working and in use. It depends on staff training and motivation; procurement of devices, consumables and spare parts; repairs and maintenance; the price of commodities; and upcoming innovations.'
 
 // Faint line per sampled combination, drawn with the chart's own scales. Memoised on the scales so
@@ -165,15 +170,16 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
   const [horizonInput, setHorizon] = useState(10)
   const horizon = useDeferredValue(horizonInput) // the slider moves at once; the charts catch up a beat later
   const [mine, setMine] = useState<LeverValues>(START)
+  const [mineAls, setMineAls] = useState(START_ALS)
   const [sel, setSel] = useState('s3') // the selected line: 's1'…'s3' or 'mine'; Accelerated when the tab opens
   const setLever = (k: LeverKey, v: number) => setMine((prev) => ({ ...prev, [k]: v }))
-  const mineChanged = LEVERS.some((l) => mine[l.key] !== START[l.key])
-  const steps = useSteps('fc', 4)
+  const mineChanged = LEVERS.some((l) => mine[l.key] !== START[l.key]) || mineAls !== START_ALS
+  const steps = useSteps('fc', 5)
 
   const ens = useMemo(() => simulate(base, horizon, ceiling), [base, horizon, ceiling])
   const starters = useMemo(() => deriveStarters(base, horizon, ceiling), [base, horizon, ceiling])
   const effects = useMemo(() => leverEffects(ens), [ens])
-  const mineYears = useMemo(() => projectLevers(base, mine, horizon), [base, mine, horizon])
+  const mineYears = useMemo(() => projectLevers(base, mine, horizon, mineAls), [base, mine, horizon, mineAls])
   const cloudEvery = Math.ceil(ens.runs.length / CLOUD_LINES)
   const cloud = useMemo(() => ens.runs.filter((_, i) => i % cloudEvery === 0).map((r) => r.inPlace.map((_, t) => inUseAt(r, t))), [ens, cloudEvery])
 
@@ -189,7 +195,6 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
   const mineReach = mineYears.findIndex((y) => y.effective >= ceiling)
   const acc = starters[2]
   const accTries = useMemo(() => shareTries(base, horizon, 's3', ceiling, 6), [base, horizon, ceiling])
-  const accRaw = atAmbition(acc.ambition) // Accelerated before rounding
   const half = atAmbition(0.5)
 
 
@@ -202,8 +207,8 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
   }))
   // The four lines a viewer can select: the three scenarios, then their own combination.
   const lineCards = [
-    ...starters.map((s) => ({ key: s.key, name: s.tag, color: SCN_COLOR[s.key], levers: s.levers, years: s.years, beyond: LEVERS.some((l) => s.levers[l.key] > l.hi + 1e-9) })),
-    { key: 'mine', name: 'Your combination', color: MINE, levers: mine, years: mineYears, beyond: false },
+    ...starters.map((s) => ({ key: s.key, name: s.tag, color: SCN_COLOR[s.key], levers: s.levers, als: s.alsPct, years: s.years, beyond: LEVERS.some((l) => s.levers[l.key] > l.hi + 1e-9) })),
+    { key: 'mine', name: 'Your combination', color: MINE, levers: mine, als: mineAls, years: mineYears, beyond: false },
   ]
   const selLine = lineCards.find((c) => c.key === sel) ?? lineCards.find((c) => c.key === 's3')!
   const selLabel = selLine.key === 'mine' ? 'your combination' : selLine.name
@@ -245,7 +250,7 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
   // ---------------- what the selected line's devices in place are made of ----------------
   const breakdownData = selYears.map((y) => ({
     year: yr(y.year),
-    sncuCore: Math.round(y.sncuCore), nbsu: Math.round(y.nbsu), mncu: Math.round(y.mncu), transport: Math.round(y.transport),
+    sncuCore: Math.round(y.sncuCore), nbsu: Math.round(y.nbsu), mncu: Math.round(y.mncu),
   }))
   const BarTip = ({ active, payload, label }: any) => active && payload?.length ? (
     <div className="chart-tip sim-tip">
@@ -260,34 +265,38 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
 
   // ---------------- the year-by-year calculation for the selected line ----------------
   const isMine = selLine.key === 'mine'
-  const P = (t: string, field: LeverKey): Part => pill(t, isMine ? field : undefined)
+  const P = (t: string, field: LeverKey | 'alsPct'): Part => pill(t, isMine ? field : undefined)
   const ce = selLine.years[horizon]
   const L = selLine.levers
+  const V = (k: LeverKey) => show(k, L[k])
+  const alsTxt = `${selLine.als}%`
   const drill = (
     <Drill title={`${selLine.key === 'mine' ? 'Your combination' : selLine.name}, ${endYear}`}
       controls={<Picker label="Line" value={selLine.key} onChange={setSel} options={lineCards.map((c) => ({ key: c.key, label: c.key === 'mine' ? 'Your combination' : c.name }))} />}
       foot={<p className="io-drill-foot">{isMine ? 'These are your values: click a yellow one to change it on the left.' : 'A scenario’s values are set by the tool (see Methodology), so they are grey here. Pick Your combination to use your own.'} CPAP at NBSUs, at MNCUs and in ambulances builds up evenly from none today to these values in {endYear}.</p>}>
       <DrillBlock label={`1 · SNCUs in ${endYear}`} rows={[
-        { name: 'SNCUs', parts: [`${fmt(base.sncu)} today × (1 + `, P(`${L.sncuGrowthPct}% a year`, 'sncuGrowthPct'), `) to the power ${horizon}`], value: fmt(ce.sncu) },
+        { name: 'SNCUs', parts: [`${fmt(base.sncu)} today × (1 + `, P(`${V('sncuGrowthPct')} a year`, 'sncuGrowthPct'), `) to the power ${horizon}`], value: fmt(ce.sncu) },
       ]} />
       <DrillBlock label={`2 · Devices in place in ${endYear}`} rows={[
         { name: 'CPAP at SNCUs', parts: [`${fmt(ce.sncu)} SNCUs × ${base.cpapPerSncu.toFixed(1)} each, from the guidelines-based tab`], value: fmt(ce.sncuCore) },
-        { name: 'CPAP at NBSUs', parts: [`${fmt(base.nbsu)} NBSUs × `, P(`${L.nbsuCpapSharePct}% with CPAP`, 'nbsuCpapSharePct'), ' × ', P(`${L.cpapPerNbsu} each`, 'cpapPerNbsu')], value: fmt(ce.nbsu) },
-        { name: 'CPAP at MNCUs', parts: [`${fmt(base.mncuSites)} hospitals × `, P(`${L.mncuSharePct}% with an MNCU`, 'mncuSharePct'), ' × ', P(`${L.cpapPerMncu} each`, 'cpapPerMncu')], value: fmt(ce.mncu) },
-        { name: 'CPAP in ambulances', parts: [`${fmt(base.alsAmbulances)} ALS ambulances × `, P(`${L.alsCpapSharePct}% with a CPAP`, 'alsCpapSharePct'), ' × 1 each'], value: fmt(ce.transport) },
-        { name: 'Devices in place', parts: ['the four rows above, added up'], value: fmt(ce.total), total: true },
+        { name: 'CPAP at NBSUs', parts: [`${fmt(base.nbsu)} NBSUs × `, P(`${V('nbsuCpapSharePct')} with CPAP`, 'nbsuCpapSharePct'), ' × ', P(`${V('cpapPerNbsu')} each`, 'cpapPerNbsu')], value: fmt(ce.nbsu) },
+        { name: 'CPAP at MNCUs', parts: [`${fmt(base.mncuSites)} hospitals × `, P(`${V('mncuSharePct')} with an MNCU`, 'mncuSharePct'), ' × ', P(`${V('cpapPerMncu')} each`, 'cpapPerMncu')], value: fmt(ce.mncu) },
+        { name: 'Devices in place', parts: ['the three rows above, added up'], value: fmt(ce.total), total: true },
       ]} />
       <DrillBlock label="3 · Devices in use" rows={[
-        { name: 'Devices in use', parts: [`${fmt(ce.total)} × `, P(`${L.utilisationPct}% in use`, 'utilisationPct')], value: fmt(ce.effective), total: true },
+        { name: 'Devices in use', parts: [`${fmt(ce.total)} × `, P(`${V('utilisationPct')} in use`, 'utilisationPct')], value: fmt(ce.effective), total: true },
         { name: 'Share of the public need', parts: [`${fmt(ce.effective)} ÷ ${fmt(ceiling)}, the facility-based need`], value: `${pctOfNeed(ce.effective)}%` },
+      ]} />
+      <DrillBlock label="4 · CPAP in ambulances, shown separately" rows={[
+        { name: 'CPAP in ambulances', parts: [`${fmt(base.alsAmbulances)} ALS ambulances × `, P(`${alsTxt} with a CPAP`, 'alsPct'), ' × 1 each. Not counted toward the public need.'], value: fmt(ce.transport), total: true },
       ]} />
     </Drill>
   )
 
   const inputs = (
     <>
-      <StepProgress steps={steps} labels={['Years to project', 'SNCU growth', 'New CPAP outside SNCUs', 'Share in use']} />
-      <FieldLegend dirty={mineChanged || horizonInput !== 10} onReset={() => { setMine(START); setHorizon(10) }} />
+      <StepProgress steps={steps} labels={['Years to project', 'SNCU growth', 'New CPAP outside SNCUs', 'Share in use', 'CPAP in ambulances']} />
+      <FieldLegend dirty={mineChanged || horizonInput !== 10} onReset={() => { setMine(START); setMineAls(START_ALS); setHorizon(10) }} />
 
       <StepCard steps={steps} n={1} title="Years to project" note={`to ${baseYear + horizonInput}`}>
         <WhatToDo>Choose how many years to look ahead, from 5 to 12. Every number on the right is worked out again for the new end year.</WhatToDo>
@@ -304,13 +313,13 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
         <StepNav steps={steps} n={2} nextLabel="Next: new CPAP outside SNCUs" />
       </StepCard>
 
-      <StepCard steps={steps} n={3} title="New CPAP outside SNCUs" note={`NBSU ${mine.nbsuCpapSharePct}% · MNCU ${mine.mncuSharePct}% · ALS ${mine.alsCpapSharePct}%`}>
-        <WhatToDo>Set how much CPAP is added at NBSUs, in mother-newborn care units (MNCUs) and in ambulances by {endYear}. Each one builds up evenly from none today.</WhatToDo>
+      <StepCard steps={steps} n={3} title="New CPAP outside SNCUs" note={`NBSU ${mine.nbsuCpapSharePct}% · MNCU ${mine.mncuSharePct}%`}>
+        <WhatToDo>Set how much CPAP is added at NBSUs and in mother-newborn care units (MNCUs) by {endYear}. Each one builds up evenly from none today.</WhatToDo>
         <Range field="nbsuCpapSharePct" label={`NBSUs with CPAP by ${endYear}`} value={mine.nbsuCpapSharePct} def={START.nbsuCpapSharePct} min={0} max={100} step={5} suffix="% of NBSUs" onChange={(v) => setLever('nbsuCpapSharePct', v)} />
         <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
           The share of the {fmt(base.nbsu)} NBSUs (newborn stabilisation units) that have CPAP. The FBNC guidelines do not provide CPAP at NBSUs today.
         </p>
-        <Range field="cpapPerNbsu" label="CPAP per NBSU" value={mine.cpapPerNbsu} def={START.cpapPerNbsu} min={1} max={4} step={0.5} onChange={(v) => setLever('cpapPerNbsu', v)} />
+        <Range field="cpapPerNbsu" label="CPAP per NBSU" value={mine.cpapPerNbsu} def={START.cpapPerNbsu} min={1} max={4} step={1} onChange={(v) => setLever('cpapPerNbsu', v)} />
         <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>An NBSU usually has 4 beds.</p>
         <Range field="mncuSharePct" label={`Hospitals with an MNCU by ${endYear}`} value={mine.mncuSharePct} def={START.mncuSharePct} min={0} max={100} step={5} suffix="% of eligible" onChange={(v) => setLever('mncuSharePct', v)} />
         <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
@@ -318,10 +327,6 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
         </p>
         <Range field="cpapPerMncu" label="CPAP per MNCU" value={mine.cpapPerMncu} def={START.cpapPerMncu} min={1} max={8} step={1} onChange={(v) => setLever('cpapPerMncu', v)} />
         <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>The FBNC 2025 guidelines suggest 4 CPAP for a 12-bed MNCU.</p>
-        <Range field="alsCpapSharePct" label={`Ambulances with a CPAP by ${endYear}`} value={mine.alsCpapSharePct} def={START.alsCpapSharePct} min={0} max={100} step={5} suffix="% of ALS" onChange={(v) => setLever('alsCpapSharePct', v)} />
-        <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
-          The share of the {fmt(base.alsAmbulances)} advanced life support (ALS) ambulances that carry a CPAP for moving sick newborns, one each.
-        </p>
         <StepNav steps={steps} n={3} nextLabel="Next: share in use" />
       </StepCard>
 
@@ -331,7 +336,16 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
         <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
           It depends on staff training and motivation, consumables and spare parts, repairs and maintenance. It moves evenly from about {UTIL_NOW}% today to the value you set here.
         </p>
-        <StepNav steps={steps} n={4} />
+        <StepNav steps={steps} n={4} nextLabel="Next: CPAP in ambulances" />
+      </StepCard>
+
+      <StepCard steps={steps} n={5} title="CPAP in ambulances" note={`${mineAls}% of ALS · shown separately`}>
+        <WhatToDo>Set the share of ambulances that carry a CPAP by {endYear}. This number is shown on its own: it does not count toward the public need, and it does not change the devices in use.</WhatToDo>
+        <Range field="alsPct" label={`Ambulances with a CPAP by ${endYear}`} value={mineAls} def={START_ALS} min={0} max={100} step={5} suffix="% of ALS" onChange={setMineAls} />
+        <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
+          The share of the {fmt(base.alsAmbulances)} advanced life support (ALS) ambulances that carry a CPAP for moving sick newborns, one each. It helps keep them stable on the way to a bigger hospital.
+        </p>
+        <StepNav steps={steps} n={5} />
       </StepCard>
 
           <p className="source-note" style={{ marginTop: 14 }}>
@@ -349,7 +363,7 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
             This forecast estimates how the demand for CPAP devices in public facilities grows year on year over the
             next {horizon} years, up to {endYear}. That growth does not depend on one thing alone. It depends on several
             factors working together: how fast new newborn care units open, how many of them get CPAP, and how many of
-            the devices are actually kept working. The forecast is built on seven such factors:
+            the devices are actually kept working. The forecast is built on {N_FACTORS} such factors:
           </p>
           <div className="fc-how-factors">
             <div className="fc-how-box">
@@ -370,11 +384,6 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
               <RangeNote keys={['mncuSharePct', 'cpapPerMncu']} />
             </div>
             <div className="fc-how-box">
-              <div className="fc-how-title">CPAP in transport <small>advanced life support (ALS) ambulances</small></div>
-              <p><b>CPAP in transport</b> is how many ALS ambulances carry a CPAP for moving sick newborns.</p>
-              <RangeNote keys={['alsCpapSharePct']} />
-            </div>
-            <div className="fc-how-box">
               <div className="fc-how-title">Devices in use</div>
               <p><b>Utilisation</b> is how many of all these devices are actually working and in use. It depends on staff training and motivation; procurement of devices, consumables and spare parts; repairs and maintenance; the price of commodities; and upcoming innovations.</p>
               <RangeNote keys={['utilisationPct']} />
@@ -383,6 +392,11 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
           <p className="card-note">
             We worked out the devices in use each year for every possible combination of values for these factors.
             We also set out three scenarios. The Methodology note at the bottom of this tab explains how they are chosen.
+          </p>
+          <p className="card-note">
+            <b>CPAP in ambulances</b> is shown separately. {AMB_WHY} Each scenario adds it by the same share of the
+            way as the other factors, from none today to {ALS_SHARE.hi}% of the {fmt(base.alsAmbulances)} advanced life support
+            (ALS) ambulances.
           </p>
           <div className="fc-how-scn">
             <div className="fc-how-box">
@@ -408,7 +422,8 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
             Your combination has <strong>{fmt(mineEnd.total)}</strong> devices in place by {endYear}. At{' '}
             {mine.utilisationPct}% utilisation, <strong>{fmt(mineEnd.effective)}</strong> are in use, which
             is <strong>{pctOfNeed(mineEnd.effective)}%</strong> of the public need.{' '}
-            {mineReach >= 0 ? <>It reaches the need in <strong>{yr(mineReach)}</strong>.</> : <>It does not reach the need by {endYear}.</>}
+            {mineReach >= 0 ? <>It reaches the need in <strong>{yr(mineReach)}</strong>.</> : <>It does not reach the need by {endYear}.</>}{' '}
+            Separately, it puts <strong>{fmt(mineEnd.transport)}</strong> CPAP in ambulances, which are not counted toward the need.
           </div>
         <Insight>
           The public need is {fmt(ceiling)} machines in use. By {endYear}, Baseline reaches {fmt(starters[0].years[horizon].effective)} ({pctOfNeed(starters[0].years[horizon].effective)}%),
@@ -450,12 +465,12 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
                       {row('cpapPerNbsu', 'CPAP per NBSU', L.nbsuCpapSharePct ? L.cpapPerNbsu : '–')}
                       {row('mncuSharePct', 'Hospitals with an MNCU', L.mncuSharePct ? `${L.mncuSharePct}%` : 'none')}
                       {row('cpapPerMncu', 'CPAP per MNCU', L.mncuSharePct ? L.cpapPerMncu : '–')}
-                      {row('alsCpapSharePct', 'CPAP in transport', L.alsCpapSharePct ? `${L.alsCpapSharePct}%` : 'none')}
                       <div><span>SNCUs in {endYear}</span><b>{fmt(ce.sncu)}</b></div>
                     </div>
                     {c.beyond && <div className="sim-flag">To reach this result by {endYear}, some factors go past the scenarios' top values. These are shown in red.</div>}
                     <InUseCalc endYear={endYear} inPlace={ce.total} util={L.utilisationPct} utilTop={past('utilisationPct') ? TOP.utilisationPct : undefined}
                       inUse={ce.effective} pctNeed={pctOfNeed(ce.effective)} />
+                    <div className="fc-amb"><span>Separately, CPAP in ambulances</span><b>{fmt(ce.transport)}</b></div>
                   </button>
                 )
               })}
@@ -494,7 +509,7 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
             <p className="source-note" style={{ marginTop: 6 }}>Numbers in the legend are devices in use in {endYear}.</p>
 
             <ExplainTitle id="fc-breakdown" as="h3" className="fc-sub">What makes up the devices in place for {selLabel}</ExplainTitle>
-            <p className="card-note">The devices in place come from four parts. The SNCU network makes up most of them. The other three parts are the new CPAP at NBSUs, at MNCUs and in transport, which are added a little more each year. Hover over a year to see each part.</p>
+            <p className="card-note">The devices in place come from three parts. The SNCU network makes up most of them. The other two parts are the new CPAP at NBSUs and at MNCUs, which are added a little more each year. CPAP in ambulances is not part of these bars. Hover over a year to see each part.</p>
             <div className="chart-box" style={{ height: 290 }}>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={breakdownData} margin={{ top: 8, right: 20, bottom: 4, left: 8 }}>
@@ -521,8 +536,8 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
             <ExplainTitle id="fc-factors">Which factors change the number most</ExplainTitle>
             <p className="card-note">
               Each bar shows how far the devices in use in {endYear} move when one factor goes from its lowest tested value
-              (left end) to its highest (right end). Each end is the average over every combination of the other six
-              factors. A longer bar means the factor matters more.
+              (left end) to its highest (right end). Each end is the average over every combination of the
+              other {NUM_WORD[LEVERS.length - 1]} factors. A longer bar means the factor matters more.
             </p>
             <div className="sim-tornado">
               {swings.map((s) => (
@@ -550,14 +565,14 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
           <h3 className="fc-sub">How the combinations are built</h3>
           <ol>
             <li>
-              Each of the seven factors gets a short list of values to try. The table below lists them. Some factors use an
+              Each of the {N_FACTORS} factors gets a short list of values to try. The table below lists them. Some factors use an
               even step, and others use only a few chosen values, so that the number of combinations stays manageable.
             </li>
             <li>We try every possible combination of these values. That makes {fmt(ens.runs.length)} combinations.</li>
             <li>
               For each combination, we work out the devices in place in every year from now to {endYear}. SNCU growth is a
               yearly rate that builds on itself, starting from today's {fmt(base.sncu)} SNCUs with {base.cpapPerSncu.toFixed(1)} CPAP
-              each. NBSUs with CPAP, hospitals with an MNCU and CPAP in transport are the levels reached by {endYear}. They start
+              each. NBSUs with CPAP and hospitals with an MNCU are the levels reached by {endYear}. They start
               from none today and rise by the same amount each year. CPAP per NBSU and CPAP per MNCU stay the same every year.
             </li>
             <li>
@@ -565,6 +580,7 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
               about {UTIL_NOW}% today to the chosen value by {endYear}.
             </li>
             <li>On the chart, the shaded band shows the middle 8 in 10 of all combinations in each year. The faint lines show a sample of them.</li>
+            <li>CPAP in ambulances is not one of the factors, because it is not counted toward the public need. It is worked out separately for each line.</li>
           </ol>
           <div className="table-scroll fc-method-table">
             <table className="data">
@@ -598,7 +614,7 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
             = {pctOf(half.utilisationPct)}. So the share does not mean each factor grows by that percent of its own value. It
             means each factor closes that part of the gap between today's level and its top value. A share of 0% leaves every
             factor at today's level, and 100% puts every factor at its top value. A share above 100% takes factors past their
-            top values, but a share of facilities or ambulances never goes above 100%.
+            top values, but a share of facilities never goes above 100%.
           </p>
           <p>
             The model finds the right share by trial. It starts with a range from 0% to 100%. If even 100% does not reach the
@@ -627,8 +643,10 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
           </div>
           <p>
             The tries continue in the same way until the share is exact: {pctOf(acc.ambition * 100)}. The table below shows each
-            factor's value for Accelerated at that share. Each value is then rounded to its slider step. Rounding moves the total a
-            little, so SNCU growth is then adjusted until the scenario lands on its target again. The last column shows the final values.
+            factor's value for Accelerated at that share. Each value is then rounded so that it reads sensibly: SNCU growth to
+            0.1%, shares to whole percents, and CPAP per NBSU and per MNCU to whole machines. Rounding moves the total a little,
+            so SNCU growth is then adjusted until the scenario meets its target again. The last column shows the final values. The
+            last row is CPAP in ambulances, which moves by the same share but is shown separately.
           </p>
           <div className="table-scroll fc-method-table">
             <table className="data">
@@ -641,10 +659,17 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
                     <td>{LABEL[l.key]}</td>
                     <td>{show(l.key, l.lo)}</td>
                     <td>{show(l.key, l.hi)}</td>
-                    <td>{show(l.key, +accRaw[l.key].toFixed(l.key.startsWith('cpapPer') ? 2 : 1))}</td>
+                    <td>{shown(l.key, acc.exact[l.key])}</td>
                     <td>{show(l.key, acc.levers[l.key])}</td>
                   </tr>
                 ))}
+                <tr>
+                  <td>Ambulances with a CPAP (shown separately)</td>
+                  <td>{ALS_SHARE.lo}%</td>
+                  <td>{ALS_SHARE.hi}%</td>
+                  <td>{pctOf(alsAtAmbition(acc.ambition))}</td>
+                  <td>{acc.alsPct}%</td>
+                </tr>
               </tbody>
             </table>
           </div>
@@ -674,9 +699,9 @@ export default function Forecast({ m1, m3 }: { m1: Norms; m3: M3Norms }) {
 
           <h3 className="fc-sub">Inputs and assumptions</h3>
           <ul>
-            <li>The forecast starts from today's guidelines-based requirement of {fmt(today.total)} devices in place. It grows the SNCU network at the chosen rate. New CPAP at NBSUs, MNCUs and in transport is added evenly each year from now to {endYear}.</li>
+            <li>The forecast starts from today's guidelines-based requirement of {fmt(today.total)} devices in place. It grows the SNCU network at the chosen rate. New CPAP at NBSUs and MNCUs is added evenly each year from now to {endYear}.</li>
             <li>An MNCU (mother-newborn care unit) is a newborn unit where the mother stays with her sick baby. The FBNC 2025 guidelines place MNCUs at district hospitals and medical colleges, so the forecast counts the {fmt(base.mncuSites)} district hospitals and medical colleges in the Epidemiological Need tab as eligible. Sub-district hospitals with more than 3,000 deliveries a year can also have one, but there is no national count of them, so they are left out. Each eligible hospital gets at most one MNCU. FBNC 2025 suggests 4 CPAP for a 12-bed MNCU (Table 14), so the three scenarios use 4. The simulation also tries 2 and 6, for smaller and bigger units. Very few MNCUs are open today, so the forecast starts from none. MNCU CPAP is counted on top of SNCU CPAP. If MNCUs replace SNCU beds instead of adding to them, the total is a little too high.</li>
-            <li>CPAP in transport is one CPAP in each equipped ALS (advanced life support) ambulance, for moving sick newborns between facilities. There are {fmt(base.alsAmbulances)} ALS ambulances under NHM ({ALS_SOURCE}). The {fmt(BLS_AMBULANCES)} basic life support ambulances are not counted, because national guidance gives the newborn ventilator, which can give CPAP, to ALS ambulances only. Some ALS ambulances may already carry one, but there is no national count, so the forecast starts from none.</li>
+            <li>CPAP in ambulances is one CPAP in each equipped ALS (advanced life support) ambulance, for moving sick newborns between facilities. It is shown separately and is not counted toward the public need: it helps keep newborns stable on the way, but it does not add to the CPAP that facilities need. It is added evenly each year from none today. There are {fmt(base.alsAmbulances)} ALS ambulances under NHM ({ALS_SOURCE}). The {fmt(BLS_AMBULANCES)} basic life support ambulances are not counted, because national guidance gives the newborn ventilator, which can give CPAP, to ALS ambulances only. Some ALS ambulances may already carry one, but there is no national count, so the forecast starts from none.</li>
             <li>
               Utilisation is the share of devices that are actually working and in use. It depends on staff training and motivation;
               procurement of devices, consumables and spare parts; repairs and maintenance; the price of commodities; and

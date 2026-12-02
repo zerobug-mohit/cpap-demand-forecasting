@@ -1,5 +1,7 @@
-// Pure forecasting engine. Projects the number of public-sector CPAP devices REQUIRED
-// over a multi-year horizon, built from configurable factors, under three scenarios.
+// Pure forecasting engine. Projects the number of public-sector CPAP devices REQUIRED in
+// facilities over a multi-year horizon, built from configurable factors, under three scenarios.
+// CPAP in ALS ambulances is projected alongside but kept OUT of the facility total: it helps
+// stabilise sick newborns in transit, but it does not count toward the devices facilities need.
 // The scenarios are just preset factor values — everything here is editable in the UI.
 // No React.
 
@@ -20,7 +22,7 @@ export interface ForecastParams {
   cpapPerNbsu: number // CPAP devices per equipped NBSU
   mncuSharePct: number // % of eligible facilities with an MNCU by the end of the horizon (ramps up linearly)
   cpapPerMncu: number // CPAP devices per MNCU
-  alsCpapSharePct: number // % of ALS ambulances carrying a CPAP for newborn transfer by the end (ramps up)
+  alsCpapSharePct: number // % of ALS ambulances carrying a CPAP for newborn transfer by the end (ramps up; shown separately)
   cpapPerAmbulance: number // CPAP devices per equipped ambulance
   replacementYears: number // device lifespan — drives how many must be replaced each year
   utilisationPct: number // share of devices in place that are working and in use by the end of the horizon (staff training and motivation, procurement, repairs and maintenance, commodity prices, innovations)
@@ -34,12 +36,12 @@ export interface ForecastYear {
   sncuCore: number // devices driven by the SNCU network
   nbsu: number // devices from CPAP at NBSUs
   mncu: number // devices from MNCUs
-  transport: number // devices carried in ALS ambulances for newborn transfer
-  total: number // total devices REQUIRED (the sum of the four components)
-  effective: number // total × that year's utilisation — devices actually working and in use
-  added: number // new devices to procure this year (growth + replacement)
-  cumAdded: number // cumulative new devices procured since today
-  cumCostCr: number // cumulative procurement cost, in ₹ crore
+  transport: number // devices carried in ALS ambulances for newborn transfer — shown separately, NOT in total
+  total: number // facility devices REQUIRED (SNCUs + NBSUs + MNCUs)
+  effective: number // total × that year's utilisation — facility devices actually working and in use
+  added: number // new facility devices to procure this year (growth + replacement)
+  cumAdded: number // cumulative new facility devices procured since today
+  cumCostCr: number // cumulative procurement cost of facility devices, in ₹ crore
 }
 
 export interface Scenario {
@@ -96,7 +98,8 @@ export function utilisationAt(p: ForecastParams, t: number): number {
   return (p.utilisationNowPct + (p.utilisationPct - p.utilisationNowPct) * ramp) / 100
 }
 
-/** Devices required in year t, by component — the one demand formula every projection uses. */
+/** Devices required in year t, by component — the one demand formula every projection uses.
+ *  `total` is facility devices only; `transport` (CPAP in ambulances) is returned on its own. */
 export function demandAt(base: ForecastBase, p: ForecastParams, t: number) {
   const ramp = t / Math.max(1, p.horizon) // policy add-ons phase in linearly from 0 (today) to 1 (end of horizon)
   const sncu = base.sncu * Math.pow(1 + p.sncuGrowthPct / 100, t)
@@ -104,7 +107,7 @@ export function demandAt(base: ForecastBase, p: ForecastParams, t: number) {
   const nbsu = base.nbsu * (p.nbsuCpapSharePct / 100) * ramp * p.cpapPerNbsu
   const mncu = base.mncuSites * (p.mncuSharePct / 100) * ramp * p.cpapPerMncu
   const transport = base.alsAmbulances * (p.alsCpapSharePct / 100) * ramp * p.cpapPerAmbulance
-  return { sncu, sncuCore, nbsu, mncu, transport, total: sncuCore + nbsu + mncu + transport }
+  return { sncu, sncuCore, nbsu, mncu, transport, total: sncuCore + nbsu + mncu }
 }
 
 export function computeForecast(base: ForecastBase, p: ForecastParams): ForecastYear[] {

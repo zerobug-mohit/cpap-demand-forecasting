@@ -17,11 +17,15 @@ export const ALS_AMBULANCES = 3330
 export const BLS_AMBULANCES = 15547
 export const ALS_SOURCE = 'NHM MIS, March 2026'
 
-/** Simulation ranges, as shares by the end of the horizon: lo = Baseline (none added), hi = the stretch
+/** Simulation range, as a share by the end of the horizon: lo = Baseline (none added), hi = the stretch
  *  value the scenarios are built from, grid = values tried (reaching past the stretch). MNCUs are only
- *  starting to open (2025-26), and FBNC 2025 calls ambulance CPAP desirable rather than essential. */
+ *  starting to open (2025-26). */
 export const MNCU_LEVER = { lo: 0, hi: 70, grid: [0, 35, 70, 100] }
-export const ALS_LEVER = { lo: 0, hi: 60, grid: [0, 30, 60, 100] }
+/** CPAP in ALS ambulances is shown SEPARATELY: it stabilises sick newborns in transit but adds nothing to the CPAP
+ *  facilities need, so it is not a factor in the combinations and does not count toward the public need. Each
+ *  scenario moves it the same share of the way as the facility factors, from none today (lo) to the stretch (hi).
+ *  FBNC 2025 calls ambulance CPAP desirable rather than essential. */
+export const ALS_SHARE = { lo: 0, hi: 60 }
 /** CPAP per MNCU: the scenarios keep the FBNC norm; the simulation also tries a smaller unit (an 8-bed MNCU,
  *  allowed in NE, hilly and LWE areas, FBNC p. 50) and a bigger one (about 30% of 16 beds, FBNC p. 60). */
 export const CPAP_PER_MNCU_LEVER = { lo: CPAP_PER_MNCU, hi: CPAP_PER_MNCU, grid: [2, 4, 6] }

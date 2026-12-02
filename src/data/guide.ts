@@ -2,6 +2,12 @@
 // A page step points at an element marked data-step="<id>". A tour step points at any CSS selector,
 // and can move the app to a page first. All text is plain English in full sentences.
 
+import { LEVERS } from '../engine/forecastSim'
+import { fmt } from '../utils/format'
+
+/** How many combinations of the factors the forecast tries, written out. */
+const COMBOS = fmt(LEVERS.reduce((a, l) => a * l.grid.length, 1))
+
 export type Section = 'start' | 'estimation' | 'forecasting' | 'private'
 export type TdApproach = 'rds' | 'facility'
 export type PvtApproach = 'homes' | 'rds'
@@ -353,12 +359,12 @@ export const TRACKS: Track[] = [
       {
         target: inStep('fc', 3), scope: 'fc', open: 3,
         title: 'Your combination',
-        body: 'Steps 2 to 4 set your own value for each factor: SNCU growth, new CPAP at NBSUs, at mother-newborn care units (MNCUs) and in ambulances, and the share of machines in use.',
+        body: 'Steps 2 to 4 set your own value for each factor: SNCU growth, new CPAP at NBSUs and at mother-newborn care units (MNCUs), and the share of machines in use. Step 5 sets CPAP in ambulances, which is shown separately and not counted toward the need.',
       },
       {
         target: at('o-fc-chart'),
         title: 'Every combination',
-        body: 'The tool tries 253,440 combinations of the factors. The faint lines show some of them, and the shaded band holds the middle 8 in 10 results. The dashed line is the public need.',
+        body: `The tool tries ${COMBOS} combinations of the factors. The faint lines show some of them, and the shaded band holds the middle 8 in 10 results. The dashed line is the public need.`,
       },
       {
         target: at('fc-scenarios'),
